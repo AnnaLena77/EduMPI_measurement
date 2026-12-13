@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../pmpi/wrap.h"
 
@@ -38,7 +39,26 @@ static evinfo_t ev[EV_N];
 static int created_idx = -1, freed_idx = -1;
 static int cb_nop;                   /* EDUMPI_CB_NOP=1: callbacks return at once (measures the delivery cost of the library alone) */
 static unsigned ev_mask = ~0u;       /* which event types are registered on communicators (EDUMPI_EVENT_MASK, bit = enum value) */
-static int64_t clock_offset_ns;      /* CLOCK_REALTIME - source ticks, ticks are ns */
+static volatile int64_t clock_offset_ns;      /* CLOCK_REALTIME - source ticks, ticks are ns, at tick clock_ref_ticks */
+/* The library's tick clock runs about 10 ppm off CLOCK_REALTIME (its rate is calibrated over 2 ms), so the offset is renewed
+   with every renewal of the clock anchor, and its change per tick (clock_rate) extrapolates between the renewals. */
+static volatile int64_t clock_ref_ticks;
+static volatile double clock_rate;
+static int64_t clock_first_ticks, clock_first_off;
+static volatile unsigned clock_seq;
+static int64_t to_realtime(int64_t ticks)
+{
+    unsigned s1, s2;
+    int64_t r;
+    do {
+        s1 = clock_seq;
+        __sync_synchronize();
+        r = ticks + clock_offset_ns + (int64_t) (clock_rate * (double) (ticks - clock_ref_ticks));
+        __sync_synchronize();
+        s2 = clock_seq;
+    } while ((s1 & 1) || s1 != s2);
+    return r;
+}
 static int t_initialized;
 
 /* handles registered per communicator, freed when the communicator is freed */
@@ -62,7 +82,7 @@ static uint64_t realtime_ns(void)
 
 static void calibrate(int src)
 {
-    int64_t best_gap = INT64_MAX;
+    int64_t best_gap = INT64_MAX, off = clock_offset_ns, ref = clock_ref_ticks;
     for (int i = 0; i < 7; ++i) {
         MPI_Count t = 0;
         uint64_t a = realtime_ns();
@@ -70,8 +90,45 @@ static void calibrate(int src)
         uint64_t b = realtime_ns();
         if ((int64_t) (b - a) < best_gap) {
             best_gap = (int64_t) (b - a);
-            clock_offset_ns = (int64_t) (a + (b - a) / 2) - (int64_t) t;
+            off = (int64_t) (a + (b - a) / 2) - (int64_t) t;
+            ref = (int64_t) t;
         }
+    }
+    double rate = clock_rate;
+    if (0 == clock_first_ticks) {
+        clock_first_ticks = ref;
+        clock_first_off = off;
+    } else if (ref - clock_first_ticks >= 500000000) {      /* a rate from two calibrations at least 0.5 s apart */
+        rate = (double) (off - clock_first_off) / (double) (ref - clock_first_ticks);
+    }
+    if (getenv("EDUMPI_CLOCKLOG")) {          /* debugging: every calibration, to $EDUMPI_LOG_DIR/clockcal.<pid>.txt */
+        static FILE *cl;
+        if (!cl) {
+            char path[512];
+            const char *dir = getenv("EDUMPI_LOG_DIR");
+            snprintf(path, sizeof(path), "%s/clockcal.%d.txt", dir ? dir : ".", (int) getpid());
+            cl = fopen(path, "w");
+        }
+        if (cl) {
+            fprintf(cl, "%lld %lld %lld %.3f %lld\n", (long long) realtime_ns(), (long long) ref, (long long) off, rate * 1e6,
+                    (long long) best_gap);
+            fflush(cl);
+        }
+    }
+    clock_seq++;
+    __sync_synchronize();
+    clock_offset_ns = off;
+    clock_ref_ticks = ref;
+    clock_rate = rate;
+    __sync_synchronize();
+    clock_seq++;
+}
+
+static int cal_src = -1;
+static void recalibrate(void)
+{
+    if (cal_src >= 0 && t_initialized) {
+        calibrate(cal_src);
     }
 }
 
@@ -277,7 +334,7 @@ static void cb_pml(MPI_T_event_instance inst, MPI_T_event_registration reg, MPI_
             pthread_mutex_unlock(&act_lock);
         }
         MPI_T_event_get_timestamp(inst, &ts);
-        uint64_t when = (uint64_t) ((int64_t) ts + clock_offset_ns);
+        uint64_t when = (uint64_t) to_realtime((int64_t) ts);
         if (token && edumpi_req_fill((uintptr_t) token, when, pw, len, is_recv)) {
             return;
         }
@@ -339,7 +396,7 @@ static void cb_pml(MPI_T_event_instance inst, MPI_T_event_registration reg, MPI_
         pthread_mutex_lock(&coll_lock);
         r = coll_target(token, cur);
         if (r && !(r->flags & EDUMPI_F_EVENT_DONE) && !(r->flags & EDUMPI_F_BLOCKING)) {
-            r->done_ns = (uint64_t) ((int64_t) ts + clock_offset_ns);
+            r->done_ns = (uint64_t) to_realtime((int64_t) ts);
             r->flags |= EDUMPI_F_HAS_DONE | EDUMPI_F_EVENT_DONE;
         }
         pthread_mutex_unlock(&coll_lock);
@@ -658,6 +715,8 @@ void edumpi_mpit_init(void)
         }
     }
     calibrate(ev[EV_RECV_COMPLETE].src);
+    cal_src = ev[EV_RECV_COMPLETE].src;
+    edumpi_store_set_tick(recalibrate);       /* the library's tick clock drifts against CLOCK_REALTIME (about 10 ppm), renew the offset */
     if (created_idx >= 0
         && MPI_SUCCESS == MPI_T_event_handle_alloc(created_idx, NULL, MPI_INFO_NULL, &created_reg)) {
         MPI_T_event_register_callback(created_reg, MPI_T_CB_REQUIRE_NONE, MPI_INFO_NULL, (void *) 1, cb_comm);
@@ -682,6 +741,7 @@ void edumpi_mpit_after_init(void)
 
 void edumpi_mpit_finalize(void)
 {
+    edumpi_store_set_tick(NULL);
     if (!t_initialized) {
         return;
     }

@@ -32,6 +32,8 @@ int edumpi_store_init(int rank, int world_size, const char *node, edumpi_sink_t 
 /* call before edumpi_store_init: no monitor thread. The application threads write complete segments themselves (the thread
    that starts a new segment, without waiting) and renew the clock anchor; for sinks that never block long (file). */
 void edumpi_store_threadless(int on);
+/* called with every renewal of the clock anchor (monitor thread or, thread-less, the application thread) */
+void edumpi_store_set_tick(void (*fn)(void));
 /* writes everything, stops the monitor thread, closes the sink */
 void edumpi_store_finalize(void);
 

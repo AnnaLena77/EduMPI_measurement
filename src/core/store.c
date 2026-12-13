@@ -118,6 +118,7 @@ static void tsc_anchor_update(int first)
 }
 
 static void clock_renew(void);
+static void (*g_tick_hook)(void);
 
 uint64_t edumpi_now_ns(void)
 {
@@ -149,6 +150,9 @@ static void clock_renew(void)
 {
     if (tsc_ok && !atomic_flag_test_and_set_explicit(&renew_busy, memory_order_acquire)) {
         tsc_anchor_update(0);
+        if (g_tick_hook) {
+            g_tick_hook();      /* the MPI_T layer renews its offset to the library's event clock */
+        }
         if (renew_max != UINT64_MAX && renew_ticks < renew_max) {      /* thread-less: 0.1 s, 0.2 s, ... up to 1 s */
             renew_ticks = renew_ticks * 2 < renew_max ? renew_ticks * 2 : renew_max;
         }
@@ -363,6 +367,8 @@ static void inline_flush(void)
 }
 
 void edumpi_store_threadless(int on) { g_threadless = on; }
+
+void edumpi_store_set_tick(void (*fn)(void)) { g_tick_hook = fn; }
 
 static void *monitor_main(void *arg)
 {
