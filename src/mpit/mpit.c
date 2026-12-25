@@ -14,6 +14,9 @@
  *       -> algorithm of the collective: record->coll_alg[level]
  *
  * Callbacks never call MPI. If an event is missing the tool runs on PMPI alone.
+ *
+ * An MPI library without the event interface of MPI 4.0 (e.g., Open MPI 5.0) cannot compile this file. The Makefile
+ * tests for it and sets EDUMPI_NO_MPIT_EVENTS: only the empty functions at the end are built, the tool is PMPI only.
  */
 #define _GNU_SOURCE
 #include <mpi.h>
@@ -25,6 +28,8 @@
 #include <unistd.h>
 
 #include "../pmpi/wrap.h"
+
+#ifndef EDUMPI_NO_MPIT_EVENTS
 
 #include "names_ompi.h"
 
@@ -758,3 +763,29 @@ void edumpi_mpit_finalize(void)
     MPI_T_finalize();
     t_initialized = 0;
 }
+
+#else /* EDUMPI_NO_MPIT_EVENTS */
+
+unsigned edumpi_mpit_lazy_done = EDUMPI_LAZY_COLL | EDUMPI_LAZY_REQ;      /* nothing to register: the wrappers never ask */
+
+void edumpi_mpit_need(unsigned groups)
+{
+    (void) groups;
+}
+
+void edumpi_mpit_init(void)
+{
+    if (getenv("EDUMPI_DEBUG")) {
+        fprintf(stderr, "edumpi mpit: built for an MPI library without MPI_T events, PMPI only\n");
+    }
+}
+
+void edumpi_mpit_after_init(void)
+{
+}
+
+void edumpi_mpit_finalize(void)
+{
+}
+
+#endif /* EDUMPI_NO_MPIT_EVENTS */

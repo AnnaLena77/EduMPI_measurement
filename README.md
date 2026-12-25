@@ -22,7 +22,7 @@ LD_PRELOAD=$PWD/libedumpi.so EDUMPI_LOG_DIR=/path mpirun -n 4 ./your_mpi_program
 | `EDUMPI_SINK` | `file`, `pg` or `both`; default `pg` if `DB_HOST` is set, else `file` |
 | `EDUMPI_LOG_DIR` | directory of the per-rank files `edumpi.<rank>.bin` (`tools/edumpi_dump.py` prints them) |
 | `DB_HOST DB_PORT DB_USER DB_NAME DB_PW`, `SLURM_JOBID`, `EDUMPI_PROGRAM` | as in EduMPI |
-| `EDUMPI_MPIT=0` | PMPI only (also the behaviour on a library without the events) |
+| `EDUMPI_MPIT=0` | PMPI only (also the behaviour on a library without the events, e.g. Open MPI 5.0) |
 | `EDUMPI_FLUSH_MS` | flush interval of the monitor thread, default 500 |
 | `EDUMPI_DISABLE=1` | do nothing |
 

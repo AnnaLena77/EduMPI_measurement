@@ -8,6 +8,14 @@ CFLAGS += -DEDUMPI_WITH_PG -I$(PQINC)
 LDPQ = -L$(PQLIB) -Wl,-rpath,$(PQLIB) -lpq
 endif
 
+# MPI_T events are part of MPI 4.0, e.g. Open MPI 5.0 does not have them: the tool is then built with PMPI only
+MPIT_TEST = int main(void) { MPI_T_event_registration r; MPI_T_cb_safety s; int i; (void) r; (void) s; return MPI_T_event_get_index("", &i); }
+MPIT_EVENTS := $(shell echo '$(MPIT_TEST)' | $(CC) -include mpi.h -Werror=implicit-function-declaration -fsyntax-only -x c - > /dev/null 2>&1 && echo yes || echo no)
+ifneq ($(MPIT_EVENTS),yes)
+MPIT_DEF = -DEDUMPI_NO_MPIT_EVENTS
+$(info $(CC) has no MPI_T events: libedumpi.so records with PMPI only)
+endif
+
 all: libedumpi.so
 
 PMPI = src/pmpi/init.c src/pmpi/track.c src/pmpi/wrappers.c src/mpit/mpit.c
@@ -16,7 +24,7 @@ src/pmpi/wrappers.c: tools/gen_pmpi.py
 	python3 tools/gen_pmpi.py $@
 
 libedumpi.so: $(CORE) $(PMPI) src/pmpi/wrap.h src/core/store.h src/core/record.h
-	$(CC) $(CFLAGS) -shared -fPIC -o $@ $(CORE) $(PMPI) -lpthread $(LDPQ)
+	$(CC) $(CFLAGS) $(MPIT_DEF) -shared -fPIC -o $@ $(CORE) $(PMPI) -lpthread $(LDPQ)
 
 test_store: tests/test_store.c $(CORE) src/core/store.h src/core/record.h
 	cc $(CFLAGS) -pthread -o $@ tests/test_store.c $(CORE) $(LDPQ)
