@@ -1,6 +1,6 @@
 # Status: what is done and what was tested
 
-Last updated 2026-11-12. This page records only what was actually built and run. The design
+Last updated 2026-12-25. This page records only what was actually built and run. The design
 and the full plan are in `EDUMPI_T_DEVELOPMENT_PLAN.md` (kept next to this repository).
 
 ## 1. Overview
@@ -441,6 +441,9 @@ request") report nothing. For ucx the gates in front of the raise helpers also l
 (`mca_pml_base_event_wanted_for`); before that, registering only the generic pair gave no events under ucx.
 Test `mpi_t_event_request_pml_state` (one process, self communicator): non-blocking receive and send, persistent send started twice;
 PASS on ob1 and ucx (jobs 10474 to 10477). Fork commits 4d73c777b5, baeee02010 on `mpit/request-events-pvars`.
+Note (2026-11-21, Otus): the ucx PASS holds for single-process runs only, where the send completes inline. On 4 ranks over 2
+nodes a non-blocking ucx send raises `request_activated` but no `request_completed` (same cause as the missing `send_complete`).
+Collective requests are not affected.
 The earlier tests (request state, request-bound PVARs, lifetime with 200000 iterations, cancelled) still pass on both PMLs.
 The tool does not use the generic pair for point-to-point requests (it keeps the envelope events); the pair is for other tools and
 for the WG document.
@@ -533,7 +536,7 @@ Applications (4 ranks, 2 nodes, 2 cores per rank):
   Rerun with the final tool (job 10508, lazy start events; medians of 3, the baseline varies by 10 % between runs): ucx 41.2 s / 40.3 s / 42.5 s
   (none / PMPI / MPI_T, +3 %), ob1 43.1 s / 41.9 s / 44.0 s (+2 %).
 
-Not done: the AMT (HPX broadcast) workload of the +7 to +9 % reference needs the HPX build; library dispatch with a lock-free snapshot of
+Not done in this round: the AMT (HPX broadcast) workload of the +7 to +9 % reference (done later, section 3.27); library dispatch with a lock-free snapshot of
 the registrations (would remove most of the 0.5 us per event; a change of the upstream event framework, not made here).
 
 ### 3.23 GUI prefix (WP-V0 of `../BACKEND_VARIANTS_PLAN.md`, 2026-11-15)
@@ -635,6 +638,30 @@ Reading: held in memory, thread-less equals the threaded variant with two cores 
 about 2 million calls). Risks: a program that is killed (Slurm time limit: SIGTERM, then SIGKILL; `atexit` does not run on a signal) loses the
 records that were not written; `EDUMPI_MEM_MB` bounds the loss at the price of writing during the run. A signal handler for SIGTERM is not
 implemented.
+
+### 3.27 MPI libraries without MPI_T events; HPX (2026-12-25, Otus)
+
+**Build.** `mpit.c` did not compile with Open MPI 5.0.8, whose `mpi.h` has no event interface of MPI 4.0. The Makefile now tests for it and
+builds empty MPI_T functions instead (`EDUMPI_NO_MPIT_EVENTS`): the tool then records with PMPI only. Checked with 4 ranks on one node (jobs 5053725,
+5053726): `test_calls` passes with stock Open MPI 5.0.8 and with the fork (`raiseplain`, `cd0c0e0156`), `test_nbc` passes with the fork.
+With PMPI only, `test_nbc` fails in the checks of data that only MPI_T can give (internal byte sums, completion events), as before with `EDUMPI_MPIT=0`.
+
+**HPX.** Job 5053601, one node, 48 localities x 4 threads (several threads call MPI), HPX master f00f87de with the parcel events and the parcel id in
+the header (HPX pull requests 8977 and 8979), UCX, file sink. Stock Open MPI 5.0.8 (PMPI only, `mpit.c` replaced by empty functions by hand) and the
+fork (MPI_T), also together with the parcel log of EvaHPX (ITT). All 63 runs ended normally. In four check runs (16 localities) every
+`MPI_Isend` has its completion, and `evahpx-merge` matched all 13402 parcels to their send and receive. In the long runs (about 150000 sends) at most
+one send per run has none.
+
+Median of 1000 broadcasts in microseconds (iterations 101 to 1000, median of 3 runs), MPI log only, no parcel log:
+
+| hierarchical broadcast | no tool | tool |
+|---|---|---|
+| 8 B, stock Open MPI (PMPI) | 39 | 41 |
+| 8 B, fork (MPI_T) | 39 | 43 |
+| 64 KiB, stock Open MPI (PMPI) | 125 | 125 |
+| 64 KiB, fork (MPI_T) | 122 | 126 |
+
+The flat 64 KiB broadcast varies by more than 10 % between runs without a tool, so it gives no overhead. Not tested: HPX on several nodes.
 
 ### 3.4 Not done yet
 
